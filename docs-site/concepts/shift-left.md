@@ -1,189 +1,74 @@
-# Reliability Shift Left
+# Reliability shift left
 
-## What is Shift Left?
+Shift left means catching a reliability problem before deploy instead of during an incident. With NthLayer the build-time part is nthlayer-generate's CLI, `nthlayer`. It needs no running services: it checks the manifest and the rules it compiles. The runtime check before a deploy is the [deployment gate](deployment-gates.md), which needs core.
 
-"Shift Left" means moving validation and testing earlier in the software development lifecycle. Instead of discovering issues in production, you catch them during development or CI/CD.
+Commands below are from nthlayer-generate 7.2.3.
 
-**Traditional approach:**
-```
-Code → Deploy → Monitor → Incident → Fix → Repeat
-                           ↑
-                   "We found out the hard way"
-```
-
-**Shift Left approach:**
-```
-Code → Validate → Verify → Gate → Deploy → Monitor
-         ↑          ↑        ↑
-   "Is it valid?" "Does it exist?" "Is it safe?"
-```
-
-## How NthLayer Shifts Reliability Left
-
-### 1. Contract Verification (`nthlayer verify`)
-
-Before deploying, verify that the metrics your SLOs depend on actually exist in Prometheus:
+## `nthlayer validate`: the manifest
 
 ```bash
-$ nthlayer verify service.yaml --prometheus-url $PROM_URL
-
-Verifying metrics for payment-api...
-
-  ✓ http_requests_total{service="payment-api"}
-  ✓ http_request_duration_seconds_bucket{service="payment-api"}
-  ✗ http_requests_total{service="payment-api",status=~"5.."}  NOT FOUND
-
-Contract verification failed: 1 metric(s) not found
+nthlayer validate refund-approver.yaml
 ```
 
-**Pipeline integration:**
-```yaml
-# GitHub Actions
-- name: Verify SLO Metrics
-  run: nthlayer verify service.yaml --prometheus-url $PROM_URL
-  # Fails pipeline if metrics don't exist
+Checks the manifest against the OpenSRM v2 JSON schema, then loads it through nthlayer-common's parser, the same one generate, core and workers use. It exits `1` if either fails. That catches, for example, a judgment SLO on a service that is not an `ai-gate`, a missing target field, an unknown tier, or a percentage in a judgment SLO, where the spec wants a ratio:
+
+```
+✗ Invalid service definition
+
+Errors:
+  • Schema: spec/judgment_slo/0: matches no allowed form: '$ref' is a required
+property; Additional properties are not allowed ('breach_actions',
+'judgment_type', 'measurement', 'service', 'target' were unexpected);
+target/maximum_reversal_rate: 5 is greater than the maximum of 1
 ```
 
-### 2. Deployment Gates (`nthlayer check-deploy`)
+It also checks contracts, and with `--registry-dir` checks this service's dependency expectations against the contracts other services declare. The file name must be `<service>.yaml` or end in `.reliability.yaml`.
 
-Block deployments when error budget is exhausted:
+The last part of a schema error is usually the cause: the entry could have been a `$ref` or an SLO, and the message gives what is wrong with each.
+
+**Limits:**
+
+- A misspelled optional key passes almost everywhere (`instrumentaton:` under `spec`, `breach_action:` for `breach_actions:` in a judgment SLO), because the schema allows keys it does not know as extensions (opensrm-vquh). A `judgment_threshold` entry is the exception: an unknown key there is refused. Check that `nthlayer plan` lists what you expect.
+- An OpenSLO target is not range-checked. `target: 99.95` instead of `0.9995` passes, and the generated rules are wrong (opensrm-3fk1). Targets are ratios.
+
+## `nthlayer lint`: the generated alerts
 
 ```bash
-$ nthlayer check-deploy service.yaml --prometheus-url $PROM_URL
-
-╭──────────────────────────────────────────────────────────────╮
-│  Deployment Gate Check                                       │
-╰──────────────────────────────────────────────────────────────╯
-
-  Service:       payment-api
-  Tier:          critical
-  Window:        30d
-
-  SLO Results:
-    availability   99.87%  (target: 99.95%)   budget: 42% remaining   ⚠ WARNING
-    latency_p99    187ms   (target: 200ms)    budget: 78% remaining   ✓ OK
-
-  Decision:  ⚠ PROCEED WITH CAUTION
+nthlayer lint generated/refund-approver/alerts.yaml
 ```
 
-**Exit codes:**
-- `0` - Deploy approved
-- `1` - Warning (budget low, but allowed)
-- `2` - Blocked (budget exhausted)
+Runs [pint](https://github.com/cloudflare/pint) over generated alert rules. pint must be installed; without it the command exits `1` with install instructions. `nthlayer apply --lint` runs the same check as part of generation, and also exits `1` if pint is missing.
 
-### 3. PromQL Validation (`nthlayer apply --lint`)
-
-Catch syntax errors before they reach Prometheus:
+## `nthlayer validate-metadata`: labels and annotations
 
 ```bash
-$ nthlayer apply service.yaml --lint
-
-Applied 4 resources in 0.3s → generated/payment-api/
-
-Validating alerts with pint...
-  ✓ 12 rules validated
-
-  ⚠ [promql/series] Line 45: metric "http_errors_total" not found
+nthlayer validate-metadata --strict generated/refund-approver/alerts.yaml
 ```
 
-## The Google SRE Connection
+Checks alert rules' labels, annotations and URLs. The default mode passed every rule generate wrote for refund-approver; `--strict` also requires `runbook_url`, `team` and `service`, and failed them (exit `2`) because the generated `SLONotEvaluable` alerts carry no `runbook_url`. `--check-urls` makes HTTP requests to the runbook URLs.
 
-NthLayer automates concepts from the [Google SRE Book](https://sre.google/sre-book/):
+## `nthlayer validate-spec`: OPA policies
 
-| SRE Concept | Manual Process | NthLayer Automation |
-|-------------|----------------|---------------------|
-| **Production Readiness Review** | Multi-week checklist | `nthlayer verify` in CI |
-| **Error Budget Policy** | Spreadsheet tracking | `nthlayer check-deploy` gates |
-| **Release Engineering** | Manual runbooks | Generated artifacts + GitOps |
-| **Monitoring Standards** | Wiki pages | `service.yaml` spec |
+Evaluates a manifest against Rego policies (`--policy-dir`, default the ones it ships).
 
-## CI/CD Pipeline Example
+**Limit:** it reads only the legacy flat format. Given an srm/v2 manifest, or a directory of them, it says there is no legacy spec to check and exits `2`. Use `nthlayer validate` for srm/v2.
 
-### Tekton Pipeline
+## In CI
 
-```yaml
-apiVersion: tekton.dev/v1
-kind: Pipeline
-metadata:
-  name: deploy-with-reliability-gates
-spec:
-  tasks:
-    - name: generate
-      taskRef:
-        name: nthlayer-apply
-      params:
-        - name: service-file
-          value: service.yaml
+A minimal build-time job, before the deploy gate:
 
-    - name: verify-metrics
-      taskRef:
-        name: nthlayer-verify
-      runAfter: [generate]
-
-    - name: check-budget
-      taskRef:
-        name: nthlayer-check-deploy
-      runAfter: [verify-metrics]
-
-    - name: deploy
-      taskRef:
-        name: kubectl-apply
-      runAfter: [check-budget]
-      # Only runs if all gates pass
+```bash
+nthlayer validate services/refund-approver.yaml
+nthlayer apply services/refund-approver.yaml --output-dir generated/refund-approver --lint
+nthlayer validate-metadata generated/refund-approver/alerts.yaml
 ```
 
-### GitHub Actions
+Then, against a running core, `nthlayer-workers gate --service refund-approver --core-url ...` before the deploy step. See [CI/CD](../integrations/cicd.md) and [Linting](../validate/linting.md).
 
-```yaml
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+An srm/v1 manifest must be upgraded first: `nthlayer migrate-manifest` converts it to srm/v2.
 
-      - name: Install NthLayer
-        run: pip install nthlayer
+## Sources
 
-      - name: Generate & Lint
-        run: nthlayer apply service.yaml --lint
-
-      - name: Verify Metrics Exist
-        run: nthlayer verify service.yaml --prometheus-url $PROM_URL
-        env:
-          PROM_URL: ${{ secrets.PROMETHEUS_URL }}
-
-      - name: Check Deployment Gate
-        run: nthlayer check-deploy service.yaml --prometheus-url $PROM_URL
-        env:
-          PROM_URL: ${{ secrets.PROMETHEUS_URL }}
-
-      - name: Deploy
-        if: success()
-        run: kubectl apply -f generated/
-```
-
-## Benefits
-
-### Prevent, Don't React
-
-| Traditional | Shift Left |
-|-------------|------------|
-| Deploy first, monitor later | Validate before deploy |
-| Alert after incident | Block risky deploys |
-| SLOs as documentation | SLOs as enforcement |
-| Manual PRR checklist | Automated verification |
-
-### Measurable Outcomes
-
-Teams using reliability shift left typically see:
-
-- **60% reduction** in incidents caused by missing monitoring
-- **80% faster** SLO setup (5 min vs 20 hours)
-- **Zero** deploys with missing metrics
-- **Reduced MTTR** - dashboards exist from day 1
-
-## See Also
-
-- [Contract Verification](../commands/verify.md) - Full `verify` command reference
-- [Deployment Gates](../commands/check-deploy.md) - Full `check-deploy` reference
-- [SLO Concepts](./slos.md) - Understanding SLOs and error budgets
+- nthlayer-generate 7.2.3, run 2026-12-28: `nthlayer --help`, and `--help` for `validate`, `lint`, `validate-metadata`, `validate-spec`, `apply`; each command run on `docs-site/examples/refund-approver.yaml` (or its generated `alerts.yaml`), and `validate` on copies with a ratio of 5, `type: api`, `tier: platinum`, a misspelled target field, a misspelled key under `spec` and in a judgment SLO, and an OpenSLO target of 5
+- nthlayer-generate: `src/nthlayer_generate/cli/validate.py:28-111`, `src/nthlayer_generate/specs/validator.py:184-206` (schema), `:291-404` (loads through nthlayer-common, contract checks, file name rule)
+- opensrm beads: opensrm-vquh, opensrm-3fk1

@@ -1,243 +1,161 @@
-# simulate
+# nthlayer simulate
 
-Monte Carlo SLO simulation — predict the probability of meeting your SLA from OpenSRM manifests and dependency graphs.
+`nthlayer simulate` (nthlayer-generate) runs a Monte Carlo simulation of a service's availability over a horizon (90 days by default) and reports the probability that it meets its availability SLO. It can also compare what-if changes, such as making a dependency redundant.
 
-## Synopsis
+Read the results with two facts in mind:
 
-```bash
-nthlayer simulate <manifest-file> [options]
+- **Each service is modeled from its own target.** Its outages are random, with a mean repair time of 1 hour and a mean time between failures chosen so that the long-run availability equals the SLO target. A service simulated alone therefore averages exactly its target, and its P(meeting SLA) lands near 60%, which is exit code 1. The number becomes informative when dependencies are loaded.
+- **A dependency counts only if its manifest is loaded**, with `--manifests-dir`. `expected_availability` on a dependency is not read.
+
+## What it reads from a v2 manifest
+
+- **Exactly one availability SLO**, found by kind, not name. Judgment SLOs are never used. If a manifest has several availability SLOs, the one named `availability` is used; with several and none so named, the command refuses. A target of 100% is refused. See [SLOs](../concepts/slos.md).
+- **`spec.dependencies[].service`**, the name each dependency resolves to.
+- **Criticality.** The simulator treats a critical dependency's outage as an outage of the caller, and a non-critical one's as 1% of its downtime. v2 has no criticality field (opensrm-fyo4 covers the related `type` gap), so every v2 dependency is non-critical.
+
+## Usage
+
+```console
+$ nthlayer simulate --help
+usage: nthlayer simulate [-h] [--manifests-dir MANIFESTS_DIR] [--ref-root DIR]
+                         [--runs NUM_RUNS] [--horizon HORIZON_DAYS]
+                         [--seed SEED] [--what-if WHAT_IF]
+                         [--format {table,json}] [--min-p-sla MIN_P_SLA]
+                         [--demo]
+                         manifest_file
+
+positional arguments:
+  manifest_file         Path to the primary service manifest YAML file
+
+options:
+  -h, --help            show this help message and exit
+  --manifests-dir MANIFESTS_DIR
+                        Directory containing additional manifest files for
+                        dependencies
+  --ref-root DIR        Load root: a v2 manifest inside DIR may $ref any file
+                        inside DIR (default: the manifest's directory)
+  --runs, -n NUM_RUNS   Number of Monte Carlo iterations (default: 10000)
+  --horizon HORIZON_DAYS
+                        Simulation horizon in days (default: 90)
+  --seed SEED           Random seed for reproducibility
+  --what-if WHAT_IF     What-if scenario (e.g., redundant:payment-api). Can be
+                        repeated
+  --format, -f {table,json}
+                        Output format (default: table)
+  --min-p-sla MIN_P_SLA
+                        Minimum P(meeting SLA) threshold for pass/fail exit
+                        code
+  --demo                Show demo output with sample data
 ```
 
-## Description
+`--demo` prints canned sample output and ignores the manifest, though argparse still requires a `manifest_file` argument.
 
-The `simulate` command reads one or more OpenSRM manifests, builds the dependency graph, models each service's failure characteristics as probability distributions, and runs thousands of simulated time periods.
+## Example
 
-The output is a probability distribution over the target SLA: what's the chance you meet it, when does the error budget likely exhaust, what's the weakest link, and what happens if you change something.
+```console
+$ nthlayer simulate checkout-api.yaml --seed 42
+╭────────────────────────────────────────────────────────────────────────╮
+│ SLA Simulation: checkout-api                                           │
+│ 10,000 runs, 90-day horizon                                            │
+╰────────────────────────────────────────────────────────────────────────╯
 
-This is **pure transport** — no model calls, no AI. It's arithmetic: sample from distributions, multiply probabilities, aggregate results.
+  Target SLA:     99.95% availability
+  P(meeting SLA): 59.5%
 
-## Exit Codes
+  Weakest link:   checkout-api (contributes 100% of downtime)
 
-| Code | Condition | Meaning |
-|------|-----------|---------|
-| 0 | P(SLA) >= 80% | Likely to meet SLA |
-| 1 | 50% <= P(SLA) < 80% | At risk — investigate dependency reliability |
-| 2 | P(SLA) < 50% or error | Unlikely to meet SLA — action required |
+  Error budget left at day 90:
+    Median run:             25%
+    p75 / p95 of runs (higher is more left): 100% / 100%
 
-When `--min-p-sla` is set, exit code 0 if P(SLA) >= threshold, else 1.
-
-## Options
-
-| Option | Description |
-|--------|-------------|
-| `--manifests-dir DIR` | Directory containing dependency manifests |
-| `--runs N`, `-n N` | Number of simulation runs (default: 10,000) |
-| `--horizon DAYS` | Simulation horizon in days (default: 90) |
-| `--seed SEED` | Random seed for reproducible results |
-| `--what-if SCENARIO` | What-if scenario (repeatable, see below) |
-| `--format FORMAT`, `-f` | Output format: `table` or `json` |
-| `--min-p-sla FLOAT` | Minimum P(SLA) for CI gate |
-| `--demo` | Show demo output with sample data |
-
-## Examples
-
-### Basic Simulation
-
-```bash
-nthlayer simulate services/checkout-service.yaml \
-  --manifests-dir ./manifests/
+                          Per-Service Results
+┏━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━┓
+┃ Service      ┃ Target ┃ P(SLA) ┃ Avail p50 ┃ Avail p99 ┃ Downtime % ┃
+┡━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━┩
+│ checkout-api │ 99.95% │  59.5% │   99.962% │  100.000% │     100.0% │
+└──────────────┴────────┴────────┴───────────┴───────────┴────────────┘
+$ echo $?
+1
 ```
 
-Output:
-```
-╭──────────────────────────────────────────────────────────────────╮
-│ SLA Simulation: checkout-service                                 │
-│ 10,000 runs, 90-day horizon                                      │
-╰──────────────────────────────────────────────────────────────────╯
+"Error budget left" is the share of the target's budget unspent at the end of the horizon: half the runs end with 25% or less.
 
-  Target SLA:     99.9% availability
-  P(meeting SLA): 73.2%
+The same run as JSON:
 
-  Weakest link:   payment-api (contributes 68% of downtime)
-
-  Error budget forecast:
-    Median exhaustion:      day 71 of 90
-    Worst case (p95):       day 34 of 90
-
-                     Per-Service Results
-┏━━━━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━┓
-┃ Service          ┃ Target ┃ P(SLA) ┃ Avail p50 ┃ Avail p99 ┃ Downtime % ┃
-┡━━━━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━┩
-│ checkout-service │ 99.90% │  73.2% │   99.870% │   99.230% │      10.0% │
-│ database-primary │ 99.99% │  95.1% │   99.997% │   99.962% │      22.0% │
-│ payment-api      │ 99.90% │  81.2% │   99.920% │   99.480% │      68.0% │
-└──────────────────┴────────┴────────┴───────────┴───────────┴────────────┘
-```
-
-### What-If Scenarios
-
-Explore the impact of architectural changes before implementing them:
-
-```bash
-nthlayer simulate services/checkout-service.yaml \
-  --manifests-dir ./manifests/ \
-  --what-if redundant:payment-api \
-  --what-if improve:database-primary:availability:0.9999 \
-  --what-if remove:cache-redis
+```console
+$ nthlayer simulate checkout-api.yaml --seed 42 --format json
+{
+  "target_service": "checkout-api",
+  "target_sla": 0.9995,
+  "horizon_days": 90,
+  "num_runs": 10000,
+  "p_meeting_sla": 0.5945,
+  "services": {
+    "checkout-api": {
+      "name": "checkout-api",
+      "target": 0.9995,
+      "p_meeting_sla": 0.5945,
+      "availability_p50": 0.999624,
+      ...
+    }
+  },
+  "weakest_link": "checkout-api",
+  "weakest_link_contribution": 1.0,
+  "error_budget_forecast": {
+    "p50": 0.248773,
+    "p75": 1.0,
+    "p95": 1.0
+  },
+  "what_if_results": [],
+  "exit_code": 1
+}
 ```
 
-Output includes:
-```
+`error_budget_forecast` holds the same figures as fractions: the budget left at each percentile of the runs. Below zero means overspent.
+
+## What-if scenarios
+
+| Scenario | Effect |
+|---|---|
+| `redundant:<service>` | Two active instances: failure probability squared |
+| `improve:<service>:availability:<value>` | Re-model the service at a new target, e.g. `0.9999` |
+| `remove:<service>` | Drop every dependency edge to the service |
+| `degrade:<service>:<factor>` | Make the dependency non-critical with that degradation factor |
+
+Each scenario is rerun with the same seed and reported as a before and after. A scenario must name a service that is being simulated. Without `payment-service`'s manifest loaded, `redundant:payment-service` changes nothing:
+
+```console
+$ nthlayer simulate checkout-api.yaml --seed 42 --what-if redundant:payment-service
+...
 What-if scenarios:
-  redundant:payment-api              P(SLA) 73.2% → 94.6%  (+21.4%)
-  improve:database-primary:…:0.9999  P(SLA) 73.2% → 82.1%  (+8.9%)
-  remove:cache-redis                 P(SLA) 73.2% → 75.8%  (+2.6%)
+  redundant:payment-service            P(SLA) 59.5% → 59.5%  (0.0%  ← reduces reliability)
 ```
 
-### JSON Output for CI/CD
+An unknown scenario prints an error and the run continues, with the exit code unchanged.
 
-```bash
-nthlayer simulate services/checkout-service.yaml \
-  --manifests-dir ./manifests/ \
-  --format json
-```
+## Exit codes
 
-### CI/CD Gate
+| Code | Meaning |
+|---|---|
+| 0 | P(meeting SLA) is 0.80 or more |
+| 1 | P(meeting SLA) is at least 0.50 and below 0.80 |
+| 2 | P(meeting SLA) is below 0.50, or the manifest could not be loaded or simulated |
 
-Block launches when the simulator says you can't meet your SLA:
+With `--min-p-sla X`, a completed run exits 0 if P(meeting SLA) is at least X and 1 otherwise.
 
-```bash
-nthlayer simulate services/checkout-service.yaml \
-  --manifests-dir ./manifests/ \
-  --min-p-sla 0.80 \
-  --format json
+## Limits
 
-# Exit 0 if P(SLA) >= 80%, exit 1 otherwise
-```
+- **`--manifests-dir` loads every manifest in the directory**, not only the service's dependencies. The report is about the file you passed, but an unrelated service in the directory still appears in the table and can be named the weakest link: with `--manifests-dir examples/`, `simulate checkout-api.yaml` names `refund-approver`. Point it at a directory holding only the service's dependencies.
+- Every v2 dependency is simulated as non-critical, and only when its manifest is loaded.
+- Mean repair time is fixed at 1 hour; there is no flag for it.
 
-### Reproducible Results
+## Sources
 
-```bash
-nthlayer simulate services/checkout-service.yaml \
-  --seed 42 --runs 50000
-```
-
-## What-If Scenario Types
-
-| Scenario | Syntax | Effect |
-|----------|--------|--------|
-| **Redundant** | `redundant:<service>` | Models active-active redundancy. Effective availability = 1 - (1-A)². |
-| **Improve** | `improve:<service>:availability:<value>` | Reruns with the service's availability target changed. |
-| **Remove** | `remove:<service>` | Removes this dependency from the graph. Shows the impact of decoupling. |
-| **Degrade** | `degrade:<service>:<factor>` | Changes a critical dependency to non-critical with a degradation factor (e.g., 0.95 means 5% of requests fail during dependency outage). |
-
-What-if scenarios that **reduce** reliability are flagged with a warning in the output.
-
-## Simulation Model
-
-### Failure Modelling
-
-Each service is modelled as a stochastic process with failures and recoveries:
-
-- **MTBF** (Mean Time Between Failures): Sampled from an exponential distribution (memoryless, constant failure rate)
-- **MTTR** (Mean Time To Recovery): Sampled from a lognormal distribution (right-skewed — most recoveries are fast, some are slow)
-
-When MTBF and MTTR are not explicitly declared, they are derived from the availability target:
-
-```
-Availability = MTBF / (MTBF + MTTR)
-MTBF = MTTR × Availability / (1 - Availability)
-```
-
-For a service targeting 99.9% availability with 1-hour MTTR: MTBF ≈ 999 hours ≈ 41.6 days between failures.
-
-### Dependency Cascading
-
-- **Critical dependency**: When a critical dependency is down, the dependent service is down
-- **Non-critical dependency**: When a non-critical dependency is down, the dependent service's availability is reduced by the degradation factor (default: 1% of requests fail)
-
-Services are simulated in topological order (leaf dependencies first), so when simulating a service, its dependencies' failure timelines are already generated.
-
-### Statistical Precision
-
-With 10,000 runs (the default), the standard error on a probability estimate is approximately ±0.8 percentage points (95% CI). For higher precision, increase `--runs`. At 100,000 runs, the confidence interval narrows to ±0.25 percentage points.
-
-Each run is fast — a 90-day simulation of 20 services takes microseconds.
-
-## Manifest Requirements
-
-The simulator reads from standard OpenSRM manifest fields:
-
-| Field | Source | Fallback |
-|-------|--------|----------|
-| Availability target | `spec.slos.availability.target` | **Required** |
-| Dependency graph | `spec.dependencies` | Standalone service |
-| Criticality | `spec.dependencies[].critical` | Default: `true` |
-| Expected dependency availability | `spec.dependencies[].slo.availability` | Dependency's own SLO target |
-
-### Example Manifest
-
-```yaml
-apiVersion: opensrm/v1
-kind: ServiceReliabilityManifest
-metadata:
-  name: checkout-service
-  team: commerce
-  tier: critical
-spec:
-  type: api
-  slos:
-    availability:
-      target: 0.999
-      window: 30d
-  dependencies:
-    - name: payment-api
-      type: api
-      critical: true
-      slo:
-        availability: 0.999
-    - name: cache-redis
-      type: cache
-      critical: false
-      slo:
-        availability: 0.999
-```
-
-## CI/CD Integration
-
-### GitHub Actions
-
-```yaml
-jobs:
-  reliability-check:
-    steps:
-      - name: Simulate SLA Probability
-        run: |
-          nthlayer simulate services/checkout-service.yaml \
-            --manifests-dir ./manifests/ \
-            --min-p-sla 0.80 \
-            --format json > simulation.json
-
-          if [ $? -ne 0 ]; then
-            echo "::error::SLA probability below 80% — review dependency reliability"
-            exit 1
-          fi
-```
-
-### Architecture Review Automation
-
-Before adding a new dependency, quantify the impact:
-
-```bash
-nthlayer simulate services/checkout-service.yaml \
-  --manifests-dir ./manifests/ \
-  --what-if add-dep:checkout-service:new-fraud-service:critical:0.995 \
-  --format json
-```
-
-## See Also
-
-- [Deployment Gates](./check-deploy.md) — Error budget gates
-- [Drift Detection](./drift.md) — Detect degradation trends
-- [Validate SLO](./validate-slo.md) — Static SLO feasibility check
-- [Blast Radius](./blast-radius.md) — Dependency impact analysis
+- nthlayer-generate: `src/nthlayer_generate/cli/simulate.py:30-154` (flow, target is the named manifest, `--demo`, what-if errors, `--min-p-sla`), `:295-356` (flags)
+- nthlayer-generate: `src/nthlayer_generate/simulate/graph.py:25-66` (availability SLO selection), `:69-100` (fixed 1 h repair time, dependency edges, `critical`)
+- nthlayer-generate: `src/nthlayer_generate/simulate/models.py:220-247` (MTBF from target), `:65-72` (degradation factor 0.99)
+- nthlayer-generate: `src/nthlayer_generate/simulate/engine.py:296-327` (critical and non-critical dependencies), `:375-413` (forecast is a remaining fraction), `:495-500` (exit codes), `:556-562` (target service)
+- nthlayer-generate: `src/nthlayer_generate/simulate/output.py:12-28` (target and budget figures), `:69-78` (budget left)
+- nthlayer-generate: `src/nthlayer_generate/simulate/what_if.py:15-80`
+- nthlayer-common: `src/nthlayer_common/manifest/parser/v2.py:1338-1348` in 6.6.0 (`criticality` refused)
+- Real output: `nthlayer simulate`, nthlayer-generate 7.2.3, run 2026-12-28, against `docs-site/examples/`

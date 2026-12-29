@@ -1,6 +1,12 @@
 # Worktrees
 .worktrees/
 
+# Night Shift run output: core.db, manifests, incidents, reports (opensrm-b845)
+sim-output/
+
+# demo/demo.sh run output: logs, pids, three-tier.db [opensrm-8lnu]
+demo-output/
+
 # Archive (internal development notes and one-off scripts)
 archive/
 
@@ -36,6 +42,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!hooks/lib/
 lib64/
 parts/
 sdist/
@@ -112,12 +119,6 @@ SESSION*.md
 PHASE*.md
 WEEK*.md
 
-# Presentation build artifacts
-presentations/node_modules/
-presentations/.slidev/
-presentations/dist/
-presentations/package-lock.json
-
 # Local demo/testing data
 demo-data/
 test-output/
@@ -164,3 +165,7 @@ UAT.md
 
 # Local backups created by the auto-memory retirement plan (2026-06-04)
 *.bak
+
+# eval/run_eval.py output: only published reports are committed, with git add -f [opensrm-pf17.2]
+eval/reports/*
+!eval/reports/.gitkeep

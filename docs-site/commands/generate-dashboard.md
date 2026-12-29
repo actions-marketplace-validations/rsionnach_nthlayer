@@ -1,182 +1,119 @@
 # nthlayer generate-dashboard
 
-Generate Grafana dashboards from a service specification.
+`nthlayer generate-dashboard` (from nthlayer-generate) builds a Grafana dashboard from a manifest: a row of SLO panels, one per SLO (classical and judgment), and a row of service health panels. `apply` writes the same dashboard as `dashboard.json`.
 
-## Synopsis
+## Usage
+
+```
+usage: nthlayer generate-dashboard [-h] [--ref-root DIR] [--output OUTPUT]
+                                   [--env ENVIRONMENT] [--auto-env]
+                                   [--dry-run]
+                                   [--prometheus-url PROMETHEUS_URL]
+                                   service_file
+
+positional arguments:
+  service_file          Path to service YAML file
+
+options:
+  -h, --help            show this help message and exit
+  --ref-root DIR        Load root: a v2 manifest inside DIR may $ref any file
+                        inside DIR (default: the manifest's directory)
+  --output, -o OUTPUT   Output file path (default:
+                        generated/dashboards/{service}.json)
+  --env, --environment ENVIRONMENT
+                        Environment name (dev, staging, prod)
+  --auto-env            Auto-detect environment from context (CI/CD env vars)
+  --dry-run             Print dashboard JSON without writing file
+  --prometheus-url, -p PROMETHEUS_URL
+                        Prometheus URL for metric discovery (or set
+                        NTHLAYER_PROMETHEUS_URL)
+```
+
+- `--full`, no longer listed, still parses: it prints a warning that it has no effect and will be removed.
+- `--prometheus-url` (or `NTHLAYER_PROMETHEUS_URL`) lets the builder ask Prometheus which metrics exist for the service. If Prometheus cannot be queried, the command exits 1 and writes nothing.
+- `--env` and `--auto-env` are recorded on the manifest; for a v2 manifest they select no overlay.
+- `--dry-run` prints `Dashboard JSON (dry run):` and the JSON, among the progress lines, so it is for reading rather than piping.
+
+## Example
 
 ```bash
-nthlayer generate-dashboard <service-file> [options]
+nthlayer generate-dashboard checkout-api.yaml -o dash/checkout-api.json
 ```
 
-## Description
+```
+Parsing service specification...
+   Service: checkout-api
+   Team: sre-checkout
+   Tier: critical
+   Type: api
 
-The `generate-dashboard` command creates Grafana dashboards tailored to your service's technology stack. Dashboards include SLO panels, health metrics, and technology-specific visualizations.
+   SLOs: 2
+   Dependencies: 2
 
-## Options
+Building dashboard...
+   Title: checkout-api - Service Dashboard
+   UID: checkout-api-overview
+   Panels: 5
 
-| Option | Description |
-|--------|-------------|
-| `--output, -o PATH` | Output file path (default: `generated/dashboards/{service}.json`) |
-| `--env, --environment ENV` | Environment name (dev, staging, prod) |
-| `--auto-env` | Auto-detect environment from CI/CD context |
-| `--dry-run` | Print dashboard JSON without writing file |
-| `--full` | Include all template panels (default: overview only) |
-| `--prometheus-url, -p URL` | Prometheus URL for metric discovery |
+Writing dashboard to dash/checkout-api.json...
 
-## Examples
+Dashboard generated successfully!
+```
 
-### Basic Generation
+`Panels` counts the charts, not the two row headings. The file holds:
+
+| Type | Title |
+|---|---|
+| row | SLO Metrics |
+| timeseries | checkout-availability |
+| timeseries | checkout-latency-p99 |
+| row | Service Health |
+| timeseries | Request Rate |
+| timeseries | Error Rate |
+| timeseries | Request Latency (p95) |
+
+For [`refund-approver.yaml`](https://github.com/rsionnach/nthlayer/blob/main/docs-site/examples/refund-approver.yaml) the SLO row also has `refund-approver-reversal_rate` and `refund-approver-high_confidence_failure`, its two [judgment SLOs](../concepts/judgment-slos.md): 7 charts. What each chart plots is on [Grafana](../integrations/grafana.md#what-the-panels-plot).
+
+The dashboard is tagged with the team, tier and type (`["sre-checkout", "critical", "api"]`) and opens on the last 6 hours.
+
+## Importing it
+
+The file is already the body Grafana's dashboard API takes (`{"dashboard": {...}, "message": ..., "overwrite": true}`), so it can be posted as written:
 
 ```bash
-nthlayer generate-dashboard services/payment-api.yaml
-```
-
-Generates a Grafana dashboard JSON:
-
-```json
-{
-  "title": "payment-api - Service Dashboard",
-  "uid": "payment-api-dashboard",
-  "tags": ["nthlayer", "payment-api", "tier-1"],
-  "panels": [
-    {
-      "title": "Error Budget Remaining",
-      "type": "gauge",
-      "gridPos": {"h": 8, "w": 6, "x": 0, "y": 0}
-    },
-    {
-      "title": "Request Rate",
-      "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 6, "y": 0}
-    }
-  ]
-}
-```
-
-### Full Dashboard
-
-```bash
-nthlayer generate-dashboard services/api.yaml --full
-```
-
-Includes all technology-specific panels (28+ panels vs 6-12 in overview mode).
-
-### Preview Mode
-
-```bash
-nthlayer generate-dashboard services/api.yaml --dry-run | jq .
-```
-
-### With Metric Discovery
-
-```bash
-nthlayer generate-dashboard services/api.yaml \
-  --prometheus-url http://prometheus:9090
-```
-
-When Prometheus URL is provided, the command validates that dashboard metrics exist.
-
-## Dashboard Panels
-
-### Overview Mode (Default)
-
-| Panel | Description |
-|-------|-------------|
-| Error Budget | Gauge showing remaining error budget |
-| SLO Status | Current SLO compliance percentage |
-| Request Rate | Requests per second over time |
-| Error Rate | 5xx errors as percentage |
-| Latency (p50/p95/p99) | Request latency percentiles |
-| Availability | Uptime percentage |
-
-### Full Mode (`--full`)
-
-Adds technology-specific panels:
-
-**PostgreSQL:**
-- Active connections
-- Transaction rate
-- Replication lag
-- Cache hit ratio
-
-**Redis:**
-- Memory usage
-- Hit/miss ratio
-- Connected clients
-- Evictions
-
-**Kubernetes:**
-- Pod status
-- Resource utilization
-- Restart count
-- Network I/O
-
-## Technology Templates
-
-| Technology | Panels |
-|------------|--------|
-| HTTP/API | 8 panels |
-| PostgreSQL | 12 panels |
-| Redis | 10 panels |
-| Kubernetes | 10 panels |
-
-## Output Structure
-
-```
-generated/
-└── dashboards/
-    ├── payment-api.json
-    ├── user-service.json
-    └── order-service.json
-```
-
-## Importing to Grafana
-
-### Via API
-
-```bash
-# Generate dashboard
-nthlayer generate-dashboard services/api.yaml
-
-# Import to Grafana
 curl -X POST \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $GRAFANA_TOKEN" \
-  -d @generated/dashboards/payment-api.json \
+  -d @dash/checkout-api.json \
   http://grafana:3000/api/dashboards/db
 ```
 
-### Via Grafana UI
+Or let [apply](apply.md) push it: `nthlayer apply checkout-api.yaml --push-grafana` with `NTHLAYER_GRAFANA_URL` and `NTHLAYER_GRAFANA_API_KEY` set.
 
-1. Navigate to Dashboards > Import
-2. Upload the generated JSON file
-3. Select your Prometheus data source
+## Limits
 
-## CI/CD Integration
+- **No technology panels for a v2 manifest.** Database, cache and queue panels come from a dependency's technology type. v2's `spec.dependencies` has no such field, so a v2 dependency loads as a plain service dependency and adds no panels (opensrm-fyo4).
 
-```yaml
-jobs:
-  generate:
-    steps:
-      - name: Generate Dashboards
-        run: |
-          for service in services/*.yaml; do
-            nthlayer generate-dashboard "$service" --full
-          done
+## Exit codes
 
-      - name: Upload to Grafana
-        run: |
-          for dashboard in generated/dashboards/*.json; do
-            curl -X POST \
-              -H "Authorization: Bearer ${{ secrets.GRAFANA_TOKEN }}" \
-              -d @"$dashboard" \
-              ${{ vars.GRAFANA_URL }}/api/dashboards/db
-          done
-```
+| Code | When |
+|---|---|
+| 0 | Written, or printed with `--dry-run`. |
+| 1 | The file is missing, the manifest did not load or could not be built into a dashboard, or the Prometheus given for discovery could not be queried. |
 
-## See Also
+## See also
 
-- [nthlayer apply](apply.md) - Generate all resources at once
-- [Grafana Integration](../integrations/grafana.md) - Grafana setup
-- [Technology Templates](../integrations/technologies.md) - Available templates
-- [nthlayer generate-recording-rules](generate-recording-rules.md) - Recording rules for dashboard performance
+- [apply](apply.md): every artifact at once, and `--push-grafana`.
+- [generate-recording-rules](generate-recording-rules.md)
+- [Grafana](../integrations/grafana.md)
+
+## Sources
+
+- nthlayer-generate: `src/nthlayer_generate/demo.py:714-745` (flags), `:1214-1231` (`NTHLAYER_PROMETHEUS_URL` fallback)
+- nthlayer-generate: `src/nthlayer_generate/cli/dashboard.py:60-66` (`--full` warning), `:83-153` (progress lines, dry-run output, default path `generated/dashboards/<service>.json`), `:155-171` (exit 1)
+- nthlayer-generate: `src/nthlayer_generate/dashboards/builder_sdk.py:103-150` (SLO, health and technology panels; a discovery error propagates)
+- nthlayer-generate: `src/nthlayer_generate/dashboards/sdk_adapter.py:32-61` (title, uid `<service>-overview`, tags, 6 hour range)
+- nthlayer-generate: `src/nthlayer_generate/dashboards/manifest_builder.py:31-45` (v2 dependencies have no technology key), `:225-265` (technology dependencies only)
+- nthlayer-generate: `src/nthlayer_generate/orchestration/handlers.py:143-151` (`apply` writes `dashboard.json`), `src/nthlayer_generate/orchestrator.py:206-222` (`--push-grafana`)
+- Command output: `nthlayer generate-dashboard` with and without `--full` on `docs-site/examples/checkout-api.yaml`, with an unreachable `--prometheus-url`, and `apply` on `refund-approver.yaml`, nthlayer-generate 7.2.3, run 2026-12-28; panel lists read from the written JSON
+- opensrm beads: opensrm-fyo4

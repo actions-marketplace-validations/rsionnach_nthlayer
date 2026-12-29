@@ -1,0 +1,11 @@
+╭───────────────────────────────╮
+│  Validate Service Definition  │
+╰───────────────────────────────╯
+
+
+✗ Invalid service definition
+
+Errors:
+  • Schema: spec: 'owner' is a required property
+  • Schema: spec: 'service' is a required property
+

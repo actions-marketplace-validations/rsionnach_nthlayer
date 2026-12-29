@@ -27,34 +27,34 @@ jobs:
   drift:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           path: nthlayer
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: rsionnach/opensrm
           path: opensrm
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: rsionnach/nthlayer-common
           path: nthlayer-common
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: rsionnach/nthlayer-generate
           path: nthlayer-generate
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: rsionnach/nthlayer-core
           path: nthlayer-core
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: rsionnach/nthlayer-workers
           path: nthlayer-workers
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: rsionnach/nthlayer-bench
           path: nthlayer-bench
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           repository: rsionnach/nthlayer-override-adapter
           path: nthlayer-override-adapter

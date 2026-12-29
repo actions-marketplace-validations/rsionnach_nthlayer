@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: astral-sh/setup-uv@v7
       - name: canary-watch tests
         run: uv run --no-project --with pytest --with pyyaml pytest -q test/test_canary_watch.py
@@ -61,7 +61,7 @@ jobs:
       group: canary-watch
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Watch the consumer canaries and floor scripts
         env:
           GH_TOKEN: ${{ github.token }}
